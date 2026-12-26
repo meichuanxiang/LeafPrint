@@ -3,6 +3,7 @@ package io.github.meichuanxiang.leafprint;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 import android.app.AlertDialog;
+import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.security.keystore.*;
@@ -21,7 +22,7 @@ import org.json.*;
 final class Cloud {
   static final String ID = "leaf.deepseek", KS = "AndroidKeyStore";
 
-  static SharedPreferences prefs(Main a) {
+  static SharedPreferences prefs(Context a) {
     return a.getSharedPreferences(ID, 0);
   }
 
@@ -53,7 +54,7 @@ final class Cloud {
         .commit()) throw new IOException();
   }
 
-  static String token(Main a) throws Exception {
+  static String token(Context a) throws Exception {
     SharedPreferences p = prefs(a);
     Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
     c.init(
@@ -138,29 +139,45 @@ final class Cloud {
         .setView(img)
         .setMessage("将整张图片发送至 DeepSeek 官方 API，可能产生费用。请先遮挡姓名、学号等隐私。将识别文字与配图位置，图表与公式可能有误，请核对。")
         .setNegativeButton("取消", null)
-        .setPositiveButton(
-            "同意并上传",
-            (d, i) -> {
-              Docs.note(a, "正在识别试卷，请稍候…");
-              new Thread(() -> send(a, b)).start();
-            })
+        .setPositiveButton("同意并上传", (d, i) -> TransferService.submit(a, new Recognition(b)))
         .show();
   }
 
-  static void send(Main a, Bitmap b) {
-    HttpsURLConnection h = null;
-    try {
+  static final class Recognition extends TransferService.Work {
+    private final Bitmap b;
+
+    Recognition(Bitmap b) {
+      super("试卷识别");
+      this.b = b;
+    }
+
+    @Override
+    TransferService.Result execute(Context context) throws Exception {
+      check();
+      progress("正在准备试卷图片", -1);
       String key;
       try {
-        key = token(a);
+        key = token(context);
       } catch (Exception e) {
-        Docs.note(a, "无法读取密钥，请重新设置");
-        return;
+        throw new IOException("无法读取密钥，请重新设置");
       }
+      check();
+      byte[] body;
+      try {
+        body = requestBody();
+      } catch (JSONException | RuntimeException | OutOfMemoryError e) {
+        throw new IOException("图片处理失败，请缩小图片后重试");
+      }
+      check();
+      irreversible();
+      return upload(key, body);
+    }
+
+    private byte[] requestBody() throws JSONException, IOException {
+      if (b.isRecycled()) throw new IOException("请重新选择图片");
       ByteArrayOutputStream jpeg = new ByteArrayOutputStream();
       if (!b.compress(Bitmap.CompressFormat.JPEG, 92, jpeg) || jpeg.size() > 8 * 1024 * 1024) {
-        Docs.note(a, "请缩小图片再试");
-        return;
+        throw new IOException("请缩小图片再试");
       }
       JSONArray content =
           new JSONArray()
@@ -182,54 +199,71 @@ final class Cloud {
                                   "url",
                                   "data:image/jpeg;base64,"
                                       + Base64.encodeToString(jpeg.toByteArray(), 2))));
-      byte[] body =
-          new JSONObject()
-              .put("model", "deepseek-flash")
-              .put(
-                  "messages",
-                  new JSONArray().put(new JSONObject().put("role", "user").put("content", content)))
-              .toString()
-              .getBytes(UTF_8);
-      h =
-          (HttpsURLConnection)
-              new URL("https://api.deepseek.com/chat/completions").openConnection();
-      h.setInstanceFollowRedirects(false);
-      h.setConnectTimeout(15000);
-      h.setReadTimeout(150000);
-      h.setDoOutput(true);
-      h.setRequestMethod("POST");
-      h.setRequestProperty("Authorization", "Bearer " + key);
-      h.setRequestProperty("Content-Type", "application/json");
-      h.setFixedLengthStreamingMode(body.length);
-      try (OutputStream out = h.getOutputStream()) {
-        out.write(body);
+      return new JSONObject()
+          .put("model", "deepseek-flash")
+          .put(
+              "messages",
+              new JSONArray().put(new JSONObject().put("role", "user").put("content", content)))
+          .toString()
+          .getBytes(UTF_8);
+    }
+
+    private TransferService.Result upload(String key, byte[] body) throws IOException {
+      HttpsURLConnection h = null;
+      int code;
+      try {
+        progress("正在连接 DeepSeek", -1);
+        h =
+            (HttpsURLConnection)
+                new URL("https://api.deepseek.com/chat/completions").openConnection();
+        h.setInstanceFollowRedirects(false);
+        h.setConnectTimeout(15000);
+        h.setReadTimeout(150000);
+        h.setDoOutput(true);
+        h.setRequestMethod("POST");
+        h.setRequestProperty("Authorization", "Bearer " + key);
+        h.setRequestProperty("Content-Type", "application/json");
+        h.setFixedLengthStreamingMode(body.length);
+        try (OutputStream out = h.getOutputStream()) {
+          progress("正在上传试卷", 0);
+          for (int sent = 0; sent < body.length; ) {
+            int count = Math.min(32 * 1024, body.length - sent);
+            out.write(body, sent, count);
+            sent += count;
+            progress("正在上传试卷", (int) (sent * 100L / body.length));
+          }
+        }
+        progress("已上传，正在等待 DeepSeek 识别", -1);
+        code = h.getResponseCode();
+        if (code == 200) {
+          JSONObject choice =
+              new JSONObject(new String(Docs.read(h.getInputStream(), 2097152), UTF_8))
+                  .getJSONArray("choices")
+                  .getJSONObject(0);
+          String text = choice.getJSONObject("message").getString("content").trim();
+          if (!text.isEmpty() && !"null".equals(text)) {
+            String message =
+                "stop".equals(choice.optString("finish_reason")) ? "已识别试卷，请核对结果" : "识别结果可能不完整，请核对";
+            return new TransferService.Result(message, b, text);
+          }
+        }
+      } catch (Exception | OutOfMemoryError e) {
+        throw new IOException("未获取识别结果，请检查网络或缩小图片后重试");
+      } finally {
+        if (h != null) h.disconnect();
       }
-      int code = h.getResponseCode();
-      if (code != 200) {
-        Docs.note(
-            a,
-            code == 401
-                ? "密钥无效，请重新设置"
-                : code == 402
-                    ? "DeepSeek 余额不足"
-                    : code == 429 ? "请求过多，请稍后再试" : "识别请求失败，状态码 " + code);
-        return;
+      switch (code) {
+        case 200:
+          throw new IOException("未识别到试卷内容，请检查图片");
+        case 401:
+          throw new IOException("密钥无效，请重新设置");
+        case 402:
+          throw new IOException("DeepSeek 余额不足");
+        case 429:
+          throw new IOException("请求过多，请稍后再试");
+        default:
+          throw new IOException("识别请求失败，状态码 " + code);
       }
-      JSONObject choice =
-          new JSONObject(new String(Docs.read(h.getInputStream(), 2097152), UTF_8))
-              .getJSONArray("choices")
-              .getJSONObject(0);
-      String text = choice.getJSONObject("message").getString("content").trim();
-      if (text.isEmpty() || "null".equals(text)) throw new IOException();
-      if (!"stop".equals(choice.optString("finish_reason"))) Docs.note(a, "识别结果可能不完整，请核对");
-      a.runOnUiThread(
-          () -> {
-            if (!a.isDestroyed() && !a.isFinishing()) Docs.review(a, text, b);
-          });
-    } catch (Exception | OutOfMemoryError e) {
-      Docs.note(a, "未获取识别结果，请检查网络或缩小图片后重试");
-    } finally {
-      if (h != null) h.disconnect();
     }
   }
 }

@@ -39,6 +39,10 @@ final class Photos {
       p.error("一次最多处理 12 张图片");
       return;
     }
+    if ("pages".equals(m)) {
+      p.next();
+      return;
+    }
     if (p.collage || p.portrait) {
       String[] options =
           p.collage
@@ -69,7 +73,7 @@ final class Photos {
     list = l;
     id = m.equals("id");
     portrait = m.equals("portrait");
-    collage = m.equals("collage");
+    collage = m.equals("collage") || m.equals("pages");
     homework = m.equals("homework");
     per = id ? 2 : 1;
   }

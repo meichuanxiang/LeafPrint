@@ -16,8 +16,14 @@ final class DeviceBinding {
     return a.getPreferences(0).getString(ID, null);
   }
 
+  static boolean canChange(Main a) {
+    if (!TransferService.printing()) return true;
+    Docs.note(a, "请等待当前打印任务结束，或先取消准备");
+    return false;
+  }
+
   static void manage(Main a) {
-    if (!a.busy) setup(a, () -> {});
+    if (!a.busy && canChange(a)) setup(a, () -> {});
   }
 
   static void require(Main a, Runnable ready) {
@@ -56,6 +62,7 @@ final class DeviceBinding {
       dialog.setNeutralButton(
           "解除绑定",
           (d, i) -> {
+            if (!canChange(a)) return;
             prefs.edit().remove(ID).remove(MODEL).remove("host").remove("scanner").apply();
             Toast.makeText(a, "已解除绑定", Toast.LENGTH_SHORT).show();
           });
@@ -100,6 +107,7 @@ final class DeviceBinding {
                       .setPositiveButton(
                           replace ? "确认更换" : "确认绑定",
                           (d, i) -> {
+                            if (!canChange(a)) return;
                             a.getPreferences(0)
                                 .edit()
                                 .putString(ID, uuid)

@@ -125,23 +125,39 @@ final class Direct {
   static Map<String, String> call(
       String host, int op, PrintPages.Payload document, int quality, boolean mono)
       throws IOException {
+    return call(host, op, document, quality, mono, null);
+  }
+
+  static Map<String, String> call(
+      String host,
+      int op,
+      PrintPages.Payload document,
+      int quality,
+      boolean mono,
+      PrintPages.Progress monitor)
+      throws IOException {
     if ((op == 2) != (document != null)) throw new IOException("打印文件参数不符");
     byte[] header = packet(host, op, quality, mono);
     try (Socket socket = new Socket(Proxy.NO_PROXY)) {
       socket.connect(new InetSocketAddress(host, 631), 3500);
       socket.setSoTimeout(op == 2 ? 90000 : 9000);
       // SO_TIMEOUT alone does not bound a blocked write.
+      // Only time out a stalled transfer. A large collated job can legitimately take many minutes.
+      java.util.concurrent.atomic.AtomicLong lastWrite =
+          new java.util.concurrent.atomic.AtomicLong(System.nanoTime());
       Timer deadline = new Timer("IPP deadline", true);
       deadline.schedule(
           new TimerTask() {
             public void run() {
+              if (op == 2 && System.nanoTime() - lastWrite.get() < 120_000_000_000L) return;
               try {
                 socket.close();
               } catch (IOException ignored) {
               }
             }
           },
-          op == 2 ? 300000L : 20000L);
+          op == 2 ? 120000L : 20000L,
+          5000L);
       try {
         OutputStream out = socket.getOutputStream();
         String h =
@@ -152,7 +168,13 @@ final class Direct {
                 + "\r\n\r\n";
         out.write(h.getBytes("US-ASCII"));
         out.write(header);
-        if (document != null) document.writeTo(out);
+        if (document != null)
+          document.writeTo(
+              out,
+              (bytes, total) -> {
+                lastWrite.set(System.nanoTime());
+                if (monitor != null) monitor.sent(bytes, total);
+              });
         out.flush();
         DataInputStream in = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
         if (!line(in).contains(" 200 ")) throw new IOException("打印机未接受连接");

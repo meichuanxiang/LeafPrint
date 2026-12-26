@@ -14,6 +14,8 @@ final class SheetCount {
   private final Main a;
   private final Button less, number, more;
   private final Runnable onChange;
+  private final TextView title;
+  private String unit = "张";
   private int value;
 
   SheetCount(Main a, int initial, Runnable onChange) {
@@ -21,7 +23,7 @@ final class SheetCount {
     this.a = a;
     this.onChange = onChange;
     view.setGravity(Gravity.CENTER_VERTICAL);
-    TextView title = new TextView(a);
+    title = new TextView(a);
     title.setText("打印张数");
     title.setTextSize(16);
     title.setTypeface(Typeface.DEFAULT_BOLD);
@@ -48,6 +50,20 @@ final class SheetCount {
     return b;
   }
 
+  void type(boolean multi) {
+    unit = multi ? "份" : "张";
+    title.setText(multi ? "打印份数" : "打印张数");
+    less.setContentDescription("减少一" + unit);
+    more.setContentDescription("增加一" + unit);
+    display();
+  }
+
+  private void display() {
+    String text = value + " " + unit;
+    number.setText(text);
+    number.setContentDescription("打印 " + text + "，点按输入" + unit + "数");
+  }
+
   int get() {
     return value;
   }
@@ -56,8 +72,7 @@ final class SheetCount {
     if (n < 1 || n > PrintPages.MAX_SHEETS) return;
     boolean initial = value == 0;
     value = n;
-    number.setText(a.getString(R.string.sheet_count, n));
-    number.setContentDescription("打印 " + n + " 张，点按输入张数");
+    display();
     less.setEnabled(n > 1);
     more.setEnabled(n < PrintPages.MAX_SHEETS);
     less.setAlpha(less.isEnabled() ? 1 : .35f);
@@ -66,6 +81,7 @@ final class SheetCount {
   }
 
   private void edit() {
+    java.io.File expectedSource = a.shownSource;
     EditText input = new EditText(a);
     input.setInputType(InputType.TYPE_CLASS_NUMBER);
     input.setSingleLine();
@@ -76,7 +92,7 @@ final class SheetCount {
     input.setTextSize(24);
     AlertDialog dialog =
         new AlertDialog.Builder(a)
-            .setTitle("打印张数（1～" + PrintPages.MAX_SHEETS + "）")
+            .setTitle("打印" + unit + "数（1～" + PrintPages.MAX_SHEETS + "）")
             .setView(input)
             .setNegativeButton("取消", null)
             .setPositiveButton("确定", null)
@@ -97,7 +113,7 @@ final class SheetCount {
                   input.selectAll();
                   return;
                 }
-                set(n);
+                if (a.currentPreview(expectedSource)) set(n);
                 dialog.dismiss();
               });
           input.setOnEditorActionListener(

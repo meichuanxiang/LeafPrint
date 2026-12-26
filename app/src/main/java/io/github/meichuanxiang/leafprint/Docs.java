@@ -70,7 +70,12 @@ final class Docs {
         new AlertDialog.Builder(a)
             .setTitle(photo != null ? "图文核对" : office ? "文档文字核对" : "文字打印")
             .setView(box)
-            .setNeutralButton(photo == null ? null : "使用原卷", (q, j) -> a.original(photo))
+            .setNeutralButton(
+                photo == null ? null : "使用原卷",
+                (q, j) -> {
+                  a.original(photo);
+                  TransferService.reviewed(a, photo);
+                })
             .setNegativeButton("取消", null)
             .setPositiveButton("生成预览", null)
             .show();
@@ -110,6 +115,7 @@ final class Docs {
                                   return;
                                 }
                                 dlg.dismiss();
+                                if (!a.busy && !a.isFinishing()) TransferService.reviewed(a, photo);
                                 a.importPdf(f);
                               });
                         } catch (Exception | OutOfMemoryError e) {

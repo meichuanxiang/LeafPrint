@@ -20,13 +20,31 @@ public class Main extends Activity {
   LinearLayout body, nav;
   ImageView preview;
   TextView status, printHint;
-  SheetCount sheets;
+  PageOptions options;
+  TransferPanel transfers;
+  File shownSource, savingSource;
   Button print, prev, next;
   Button direct;
   Flatbed flatbed;
 
+  boolean currentPreview(File expected) {
+    if (isDestroyed() || isFinishing() || worker.isShutdown()) return false;
+    if (busy || expected == null || expected != source || expected != shownSource) {
+      Docs.note(this, "预览已变化，请核对当前文档并重新选择");
+      return false;
+    }
+    return true;
+  }
+
   void directDialog(boolean send) {
-    if (!busy) DeviceBinding.require(this, () -> new PrintRun(this, send).dialog());
+    File expected = shownSource;
+    if (!busy)
+      DeviceBinding.require(
+          this,
+          () -> {
+            if (!isDestroyed() && !isFinishing() && (!send || currentPreview(expected)))
+              new PrintRun(this, send).dialog();
+          });
   }
 
   File source;
@@ -90,13 +108,16 @@ public class Main extends Activity {
                   && f.lastModified() < cutoff
                   && (CameraFile.valid(n)
                       || n.matches(
-                          "(?:leaf|photos|office|flatbed-|hp-scan-|text|illustrated|print)-?[0-9]+[.](?:pdf|tmp|zip|jpg|pwg)")))
+                          "(?:leaf|transfer|webpage|photos|office|flatbed-|hp-scan-|text|illustrated|print)-?[0-9]+[.](?:pdf|tmp|zip|jpg|pwg)")))
                 f.delete();
             }
         });
     ScrollView scroll = new ScrollView(this);
     scroll.setBackgroundColor(0xfff5f9f7);
-    scroll.setOnApplyWindowInsetsListener(
+    LinearLayout root = new LinearLayout(this);
+    root.setOrientation(LinearLayout.VERTICAL);
+    root.setBackgroundColor(0xfff5f9f7);
+    root.setOnApplyWindowInsetsListener(
         (v, i) -> {
           v.setPadding(
               i.getSystemWindowInsetLeft(),
@@ -109,9 +130,12 @@ public class Main extends Activity {
     body.setOrientation(LinearLayout.VERTICAL);
     body.setPadding(dp(20), dp(20), dp(20), dp(24));
     scroll.addView(body);
-    setContentView(scroll);
+    root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+    transfers = new TransferPanel(this);
+    root.addView(transfers.view, -1, -2);
+    setContentView(root);
     label("小叶打印", 30, ink).setTypeface(Typeface.DEFAULT_BOLD);
-    label("开源版    /    3.5.2", 14, green);
+    label("开源版    /    3.6.0", 14, green);
     button(body, "查找或更换打印机", false, v -> DeviceBinding.manage(this));
     flatbed = new Flatbed(this);
     button(body, "平板扫描   ·   转 PDF", true, v -> flatbed.open());
@@ -137,14 +161,17 @@ public class Main extends Activity {
     tile(
         r,
         "照片打印",
-        "单张 · 拼版",
+        "单张 · 多页 · 拼版",
         v ->
-            choice(
-                "照片打印",
-                "单张照片",
-                "多图拼版",
-                () -> pick("image/*"),
-                () -> Photos.start(this, "collage")));
+            new AlertDialog.Builder(this)
+                .setTitle("照片打印")
+                .setItems(
+                    new String[] {"单张照片", "多张照片 · 每张一页", "多图拼版"},
+                    (dialog, which) -> {
+                      if (which == 0) pick("image/*");
+                      else Photos.start(this, which == 1 ? "pages" : "collage");
+                    })
+                .show());
     tile(r, "文字打印", "输入 · 粘贴", v -> Docs.edit(this, ""));
     r = row();
     tile(r, "身份证", "正反面", v -> Photos.start(this, "id"));
@@ -180,9 +207,8 @@ public class Main extends Activity {
     prev = button(nav, "上一页", false, v -> show(page - 1));
     next = button(nav, "下一页", false, v -> show(page + 1));
     nav.setVisibility(View.GONE);
-    sheets = new SheetCount(this, 1, this::updatePrintOptions);
-    body.addView(sheets.view);
-    sheets.view.setVisibility(View.GONE);
+    options = new PageOptions(this, null, this::updatePrintOptions);
+    body.addView(options.view);
     export = button(body, "保存 PDF", false, v -> savePdf());
     direct =
         button(
@@ -521,6 +547,7 @@ public class Main extends Activity {
   void savePdf() {
     if (!busy && pdf && source != null)
       try {
+        savingSource = source;
         startActivityForResult(
             new Intent(Intent.ACTION_CREATE_DOCUMENT)
                 .setType("application/pdf")
@@ -541,8 +568,9 @@ public class Main extends Activity {
   }
 
   void writePdf(Uri u) {
-    if (!safe(u) || source == null || !pdf) return;
-    File f = source;
+    File f = savingSource;
+    savingSource = null;
+    if (!safe(u) || !currentPreview(f) || !pdf) return;
     worker.execute(
         () -> {
           try (InputStream in = new FileInputStream(f);
@@ -742,7 +770,7 @@ public class Main extends Activity {
   void importPdf(File file) {
     runOnUiThread(
         () -> {
-          if (isDestroyed() || busy) {
+          if (isDestroyed() || isFinishing() || worker.isShutdown() || busy) {
             file.delete();
             return;
           }
@@ -754,7 +782,7 @@ public class Main extends Activity {
           direct.setVisibility(View.GONE);
           export.setVisibility(View.GONE);
           nav.setVisibility(View.GONE);
-          sheets.view.setVisibility(View.GONE);
+          options.view.setVisibility(View.GONE);
           preview.setVisibility(View.GONE);
           worker.execute(
               () -> {
@@ -788,6 +816,7 @@ public class Main extends Activity {
               }
               try {
                 if (browser != null) browser.destroy();
+                else android.webkit.WebView.enableSlowWholeDocumentDraw();
                 android.webkit.WebView w = new android.webkit.WebView(this);
                 browser = w;
                 w.getSettings().setAllowFileAccess(false);
@@ -803,7 +832,8 @@ public class Main extends Activity {
                     new AlertDialog.Builder(this)
                         .setTitle("网页预览")
                         .setView(w)
-                        .setPositiveButton(
+                        .setPositiveButton("分页预览", null)
+                        .setNeutralButton(
                             "系统打印",
                             (q, j) -> {
                               try {
@@ -820,6 +850,12 @@ public class Main extends Activity {
                       if (w.getParent() instanceof ViewGroup)
                         ((ViewGroup) w.getParent()).removeView(w);
                     });
+                box.getButton(AlertDialog.BUTTON_POSITIVE)
+                    .setOnClickListener(
+                        v -> {
+                          WebPages.preview(this, w);
+                          if (busy) box.dismiss();
+                        });
                 w.loadUrl(link);
               } catch (Exception e) {
                 status.setText(R.string.web_required);
@@ -830,12 +866,13 @@ public class Main extends Activity {
   }
 
   void load(Uri uri) {
+    if (isDestroyed() || isFinishing() || worker.isShutdown()) return;
     if (uri == null || !"content".equals(uri.getScheme()) || busy) return;
     busy = true;
     status.setText("正在读取文件…");
     preview.setVisibility(View.GONE);
     nav.setVisibility(View.GONE);
-    sheets.view.setVisibility(View.GONE);
+    options.view.setVisibility(View.GONE);
     print.setVisibility(View.GONE);
     direct.setVisibility(View.GONE);
     export.setVisibility(View.GONE);
@@ -917,9 +954,11 @@ public class Main extends Activity {
   }
 
   void show(int i) {
+    if (isDestroyed() || isFinishing() || worker.isShutdown()) return;
+    final File rendering = source;
     busy = true;
     nav.setVisibility(View.GONE);
-    sheets.view.setVisibility(View.GONE);
+    options.view.setVisibility(View.GONE);
     print.setVisibility(View.GONE);
     direct.setVisibility(View.GONE);
     export.setVisibility(View.GONE);
@@ -929,6 +968,10 @@ public class Main extends Activity {
             Bitmap bm = pdf ? render(r, i, 1200, false) : image(source, 1200);
             runOnUiThread(
                 () -> {
+                  if (isDestroyed() || isFinishing() || rendering != source) {
+                    bm.recycle();
+                    return;
+                  }
                   busy = false;
                   page = i;
                   preview.post(
@@ -944,8 +987,8 @@ public class Main extends Activity {
                   prev.setAlpha(i > 0 ? 1 : .4f);
                   next.setAlpha(i + 1 < total ? 1 : .4f);
                   nav.setVisibility(total > 1 ? View.VISIBLE : View.GONE);
-                  sheets.view.setVisibility(total == 1 ? View.VISIBLE : View.GONE);
-                  sheets.set(1);
+                  options.bind(total, i, shownSource != source);
+                  shownSource = source;
                   print.setVisibility(View.VISIBLE);
                   direct.setVisibility(View.VISIBLE);
                   export.setVisibility(pdf ? View.VISIBLE : View.GONE);
@@ -957,28 +1000,40 @@ public class Main extends Activity {
   }
 
   void updatePrintOptions() {
+    if (options == null || options.get() == null || direct == null) return;
+    PrintPages p = options.get();
     String quality = Direct.label(getPreferences(0).getInt("directQuality", 3));
-    boolean single = total == 1;
-    int n = sheets.get();
-    direct.setText(
-        single
-            ? "局域网直打 · " + quality + " · " + n + " 张"
-            : getString(R.string.direct_label, quality));
-    print.setText(single ? "系统打印 · 共 " + n + " 页" : "系统打印 · 更多选项");
-    printHint.setText(
-        single
-            ? (n > 1 ? "已排成 " + n + " 页。系统打印请选择单面，份数保留 1 份。" : "点张数可直接输入，每页打印一张。")
-            : "在系统打印预览中选择打印机、页码和份数。");
+    String directText = "局域网直打 · " + quality + " · " + p.count + " 张";
+    String systemText = "系统打印 · 共 " + p.count + " 页";
+    direct.setText(directText);
+    print.setText(systemText);
+    if (p.total == 1)
+      printHint.setText(p.copies > 1 ? "已按张数排好。系统打印请选择单面、全部页面、1 份。" : "点数字可直接输入张数。");
+    else printHint.setText(R.string.page_hint);
+  }
+
+  @Override
+  protected void onResume() {
+    super.onResume();
+    TransferService.observe(transfers);
+  }
+
+  @Override
+  protected void onPause() {
+    TransferService.detach(transfers);
+    super.onPause();
   }
 
   void startPrint() {
-    if (busy) return;
+    if (!currentPreview(shownSource)) return;
     try {
       PrintAttributes attr =
-          new PrintAttributes.Builder().setMediaSize(PrintAttributes.MediaSize.ISO_A4).build();
+          new PrintAttributes.Builder()
+              .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
+              .setDuplexMode(PrintAttributes.DUPLEX_MODE_NONE)
+              .build();
       ((PrintManager) getSystemService(PRINT_SERVICE))
-          .print(
-              "小叶打印", new Job(source, pdf, new PrintPages(total, page, true, sheets.get())), attr);
+          .print("小叶打印", new Job(source, pdf, options.get()), attr);
     } catch (Exception e) {
       status.setText("无法启动打印，请检查系统打印服务");
     }
@@ -1078,6 +1133,14 @@ public class Main extends Activity {
         ParcelFileDescriptor dest,
         CancellationSignal c,
         WriteResultCallback cb) {
+      if (worker.isShutdown() || isDestroyed() || isFinishing()) {
+        try {
+          dest.close();
+        } catch (IOException ignored) {
+        }
+        cb.onWriteCancelled();
+        return;
+      }
       PrintAttributes a = attrs;
       worker.execute(
           () -> {
