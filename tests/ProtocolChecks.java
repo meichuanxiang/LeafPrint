@@ -104,6 +104,7 @@ public final class ProtocolChecks {
         }
         verify(d.available() == 0, "unexpected data");
         verify(attrs.get("1.ipp-attribute-fidelity")[0] == 1, "strict");
+        verify(!attrs.containsKey("2.copies"), "PWG already contains all requested sheets");
         verify(
             new String(attrs.get("1.document-format"), StandardCharsets.US_ASCII)
                 .equals("image/pwg-raster"),
@@ -168,6 +169,7 @@ public final class ProtocolChecks {
     testIdentity();
     testCapabilities();
     testPacket();
+    PrintPageChecks.verify();
     testPdf();
     RasterChecks.verify();
   }

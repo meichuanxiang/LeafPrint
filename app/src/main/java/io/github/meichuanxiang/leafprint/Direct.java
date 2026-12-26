@@ -122,7 +122,8 @@ final class Direct {
     return buf.toByteArray();
   }
 
-  static Map<String, String> call(String host, int op, File document, int quality, boolean mono)
+  static Map<String, String> call(
+      String host, int op, PrintPages.Payload document, int quality, boolean mono)
       throws IOException {
     if ((op == 2) != (document != null)) throw new IOException("打印文件参数不符");
     byte[] header = packet(host, op, quality, mono);
@@ -147,17 +148,11 @@ final class Direct {
             "POST /ipp/print HTTP/1.1\r\nHost: "
                 + host
                 + ":631\r\nContent-Type: application/ipp\r\nConnection: close\r\nContent-Length: "
-                + (header.length + (document == null ? 0 : document.length()))
+                + (header.length + (document == null ? 0 : document.length))
                 + "\r\n\r\n";
         out.write(h.getBytes("US-ASCII"));
         out.write(header);
-        if (document != null) {
-          try (InputStream file = new FileInputStream(document)) {
-            byte[] chunkBuf = new byte[131072];
-            int n;
-            while ((n = file.read(chunkBuf)) != -1) out.write(chunkBuf, 0, n);
-          }
-        }
+        if (document != null) document.writeTo(out);
         out.flush();
         DataInputStream in = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
         if (!line(in).contains(" 200 ")) throw new IOException("打印机未接受连接");

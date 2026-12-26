@@ -19,7 +19,8 @@ public class Main extends Activity {
   final int green = 0xff006657, ink = 0xff173934;
   LinearLayout body, nav;
   ImageView preview;
-  TextView status;
+  TextView status, printHint;
+  SheetCount sheets;
   Button print, prev, next;
   Button direct;
   Flatbed flatbed;
@@ -110,7 +111,7 @@ public class Main extends Activity {
     scroll.addView(body);
     setContentView(scroll);
     label("小叶打印", 30, ink).setTypeface(Typeface.DEFAULT_BOLD);
-    label("开源版    /    3.5.1", 14, green);
+    label("开源版    /    3.5.2", 14, green);
     button(body, "查找或更换打印机", false, v -> DeviceBinding.manage(this));
     flatbed = new Flatbed(this);
     button(body, "平板扫描   ·   转 PDF", true, v -> flatbed.open());
@@ -179,6 +180,9 @@ public class Main extends Activity {
     prev = button(nav, "上一页", false, v -> show(page - 1));
     next = button(nav, "下一页", false, v -> show(page + 1));
     nav.setVisibility(View.GONE);
+    sheets = new SheetCount(this, 1, this::updatePrintOptions);
+    body.addView(sheets.view);
+    sheets.view.setVisibility(View.GONE);
     export = button(body, "保存 PDF", false, v -> savePdf());
     direct =
         button(
@@ -190,7 +194,7 @@ public class Main extends Activity {
     print.setVisibility(View.GONE);
     direct.setVisibility(View.GONE);
     export.setVisibility(View.GONE);
-    label("在系统打印预览中选择打印机、页码和份数。", 14, ink);
+    printHint = label("在系统打印预览中选择打印机、页码和份数。", 14, ink);
     button(
         body,
         "打开系统打印设置",
@@ -750,6 +754,7 @@ public class Main extends Activity {
           direct.setVisibility(View.GONE);
           export.setVisibility(View.GONE);
           nav.setVisibility(View.GONE);
+          sheets.view.setVisibility(View.GONE);
           preview.setVisibility(View.GONE);
           worker.execute(
               () -> {
@@ -830,6 +835,7 @@ public class Main extends Activity {
     status.setText("正在读取文件…");
     preview.setVisibility(View.GONE);
     nav.setVisibility(View.GONE);
+    sheets.view.setVisibility(View.GONE);
     print.setVisibility(View.GONE);
     direct.setVisibility(View.GONE);
     export.setVisibility(View.GONE);
@@ -913,6 +919,7 @@ public class Main extends Activity {
   void show(int i) {
     busy = true;
     nav.setVisibility(View.GONE);
+    sheets.view.setVisibility(View.GONE);
     print.setVisibility(View.GONE);
     direct.setVisibility(View.GONE);
     export.setVisibility(View.GONE);
@@ -937,6 +944,8 @@ public class Main extends Activity {
                   prev.setAlpha(i > 0 ? 1 : .4f);
                   next.setAlpha(i + 1 < total ? 1 : .4f);
                   nav.setVisibility(total > 1 ? View.VISIBLE : View.GONE);
+                  sheets.view.setVisibility(total == 1 ? View.VISIBLE : View.GONE);
+                  sheets.set(1);
                   print.setVisibility(View.VISIBLE);
                   direct.setVisibility(View.VISIBLE);
                   export.setVisibility(pdf ? View.VISIBLE : View.GONE);
@@ -947,13 +956,29 @@ public class Main extends Activity {
         });
   }
 
+  void updatePrintOptions() {
+    String quality = Direct.label(getPreferences(0).getInt("directQuality", 3));
+    boolean single = total == 1;
+    int n = sheets.get();
+    direct.setText(
+        single
+            ? "局域网直打 · " + quality + " · " + n + " 张"
+            : getString(R.string.direct_label, quality));
+    print.setText(single ? "系统打印 · 共 " + n + " 页" : "系统打印 · 更多选项");
+    printHint.setText(
+        single
+            ? (n > 1 ? "已排成 " + n + " 页。系统打印请选择单面，份数保留 1 份。" : "点张数可直接输入，每页打印一张。")
+            : "在系统打印预览中选择打印机、页码和份数。");
+  }
+
   void startPrint() {
     if (busy) return;
     try {
       PrintAttributes attr =
           new PrintAttributes.Builder().setMediaSize(PrintAttributes.MediaSize.ISO_A4).build();
       ((PrintManager) getSystemService(PRINT_SERVICE))
-          .print("小叶打印", new Job(source, pdf, total), attr);
+          .print(
+              "小叶打印", new Job(source, pdf, new PrintPages(total, page, true, sheets.get())), attr);
     } catch (Exception e) {
       status.setText("无法启动打印，请检查系统打印服务");
     }
@@ -974,13 +999,13 @@ public class Main extends Activity {
   class Job extends PrintDocumentAdapter {
     final File file;
     final boolean doc;
-    final int count;
+    final PrintPages pages;
     PrintAttributes attrs;
 
-    Job(File f, boolean d, int n) {
+    Job(File f, boolean d, PrintPages selectedPages) {
       file = f;
       doc = d;
-      count = n;
+      pages = selectedPages;
     }
 
     public void onLayout(
@@ -996,7 +1021,7 @@ public class Main extends Activity {
       }
       cb.onLayoutFinished(
           new PrintDocumentInfo.Builder("小叶打印.pdf")
-              .setPageCount(count)
+              .setPageCount(pages.count)
               .setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT)
               .build(),
           !a.equals(old));
@@ -1007,6 +1032,47 @@ public class Main extends Activity {
       return false;
     }
 
+    void writePages(PrintAttributes a, PageRange[] ranges, CancellationSignal c, OutputStream out)
+        throws IOException {
+      try (PdfRenderer r = doc ? open(file) : null) {
+        PrintedPdfDocument result = new PrintedPdfDocument(Main.this, a);
+        Bitmap cached = null;
+        try {
+          Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+          if (a.getColorMode() == PrintAttributes.COLOR_MODE_MONOCHROME) {
+            ColorMatrix m = new ColorMatrix();
+            m.setSaturation(0);
+            paint.setColorFilter(new ColorMatrixColorFilter(m));
+          }
+          for (int i = 0; i < pages.count && !c.isCanceled(); i++) {
+            if (!selected(i, ranges)) continue;
+            if (cached == null)
+              cached = doc ? render(r, pages.sourcePage(i), 2480, true) : image(file, 3000);
+            Bitmap bm = cached;
+            PdfDocument.Page sheet = result.startPage(i);
+            try {
+              Rect box = sheet.getInfo().getContentRect();
+              RectF target = new RectF(0, 0, box.width(), box.height());
+              Matrix fit = new Matrix();
+              fit.setRectToRect(
+                  new RectF(0, 0, bm.getWidth(), bm.getHeight()), target, Matrix.ScaleToFit.CENTER);
+              sheet.getCanvas().drawBitmap(bm, fit, paint);
+            } finally {
+              result.finishPage(sheet);
+              if (pages.distinct > 1) {
+                cached.recycle();
+                cached = null;
+              }
+            }
+          }
+          if (!c.isCanceled()) result.writeTo(out);
+        } finally {
+          result.close();
+          if (cached != null) cached.recycle();
+        }
+      }
+    }
+
     public void onWrite(
         PageRange[] ranges,
         ParcelFileDescriptor dest,
@@ -1015,38 +1081,8 @@ public class Main extends Activity {
       PrintAttributes a = attrs;
       worker.execute(
           () -> {
-            try (OutputStream out = new ParcelFileDescriptor.AutoCloseOutputStream(dest);
-                PdfRenderer r = doc ? open(file) : null) {
-              PrintedPdfDocument result = new PrintedPdfDocument(Main.this, a);
-              try {
-                Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
-                if (a.getColorMode() == PrintAttributes.COLOR_MODE_MONOCHROME) {
-                  ColorMatrix m = new ColorMatrix();
-                  m.setSaturation(0);
-                  paint.setColorFilter(new ColorMatrixColorFilter(m));
-                }
-                for (int i = 0; i < count && !c.isCanceled(); i++) {
-                  if (!selected(i, ranges)) continue;
-                  Bitmap bm = doc ? render(r, i, 2480, true) : image(file, 3000);
-                  PdfDocument.Page sheet = result.startPage(i);
-                  try {
-                    Rect box = sheet.getInfo().getContentRect();
-                    RectF target = new RectF(0, 0, box.width(), box.height());
-                    Matrix fit = new Matrix();
-                    fit.setRectToRect(
-                        new RectF(0, 0, bm.getWidth(), bm.getHeight()),
-                        target,
-                        Matrix.ScaleToFit.CENTER);
-                    sheet.getCanvas().drawBitmap(bm, fit, paint);
-                  } finally {
-                    result.finishPage(sheet);
-                    bm.recycle();
-                  }
-                }
-                if (!c.isCanceled()) result.writeTo(out);
-              } finally {
-                result.close();
-              }
+            try (OutputStream out = new ParcelFileDescriptor.AutoCloseOutputStream(dest)) {
+              writePages(a, ranges, c, out);
             } catch (Exception | OutOfMemoryError e) {
               if (c.isCanceled()) cb.onWriteCancelled();
               else cb.onWriteFailed("生成失败，请减少打印页数后重试");

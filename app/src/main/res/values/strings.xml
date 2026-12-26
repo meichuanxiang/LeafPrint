@@ -4,6 +4,7 @@
     <string name="find_printer">搜索附近的 IPP 打印机</string>
     <string name="find_scanner">搜索同一 Wi-Fi 的扫描仪</string>
     <string name="page_range">整份 PDF · 共 %1$d 页（取消勾选仅打第 %2$d 页）</string>
+    <string name="sheet_count">%1$d 张</string>
     <string name="direct_label">局域网直打 · %1$s · 选择页数</string>
     <string name="pdf_saved">PDF 已保存</string>
     <string name="web_address">请输入有效 HTTPS 地址</string>

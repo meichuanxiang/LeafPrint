@@ -18,6 +18,7 @@ final class PrintRun {
   final EditText ip;
   final RadioGroup mode;
   final CheckBox mono, all;
+  SheetCount sheets;
   volatile boolean cancel;
   AlertDialog progress;
 
@@ -42,6 +43,9 @@ final class PrintRun {
       all.setText(a.getString(R.string.page_range, total, page + 1));
       all.setChecked(true);
       box.addView(all);
+    } else if (send && total == 1) {
+      sheets = new SheetCount(a, a.sheets.get(), null);
+      box.addView(sheets.view);
     }
     int stored = a.getPreferences(0).getInt("directQuality", 3);
     String[] hints = {
@@ -60,7 +64,7 @@ final class PrintRun {
     box.addView(mono);
     mode.setOnCheckedChangeListener((g, id) -> mono.setChecked(id == g.getChildAt(0).getId()));
     TextView note = new TextView(a);
-    note.setText("A4 普通纸 · 单面一份 · 局域网明文直打\n草稿按 300 dpi 输出，细线和浅色可能变淡。切换档位后可调整黑白。");
+    note.setText("A4 普通纸 · 单面 · 局域网明文直打\n草稿按 300 dpi 输出，细线和浅色可能变淡。切换档位后可调整黑白。");
     box.addView(note);
     ip.setHint("打印机 IPv4 地址");
     ip.setSingleLine();
@@ -83,26 +87,34 @@ final class PrintRun {
     int idx = mode.indexOfChild(mode.findViewById(mode.getCheckedRadioButtonId()));
     int quality = idx == 3 ? 0 : idx + 3;
     boolean gray = mono.isChecked();
-    int first = all.isChecked() ? 0 : page, count = all.isChecked() ? total : 1;
+    PrintPages pages =
+        send
+            ? new PrintPages(total, page, all.isChecked(), sheets == null ? 1 : sheets.get())
+            : null;
     if (send && !dry) {
+      String selection =
+          total == 1
+              ? (pdf ? "单页 PDF" : "同一张照片")
+              : all.isChecked() ? "整份 PDF" : "第 " + (page + 1) + " 页";
       new AlertDialog.Builder(a)
-          .setTitle("确认打印 " + count + " 页？")
+          .setTitle("确认打印 " + pages.count + " 张？")
           .setMessage(
-              (count > 1 ? "整份 PDF" : "第 " + (first + 1) + " 页")
+              selection
                   + " · "
                   + Direct.label(quality)
                   + (gray ? " · 黑白" : " · 彩色")
                   + "\nA4 单面，共 "
-                  + count
+                  + pages.count
                   + " 张。请确认纸张与墨水充足。")
-          .setPositiveButton("确认打印", (d, i) -> run(host, quality, gray, first, count, false))
+          .setPositiveButton("确认打印", (d, i) -> run(host, quality, gray, pages, false))
           .setNegativeButton("取消", null)
           .show();
-    } else run(host, quality, gray, first, count, true);
+    } else run(host, quality, gray, pages, true);
   }
 
-  void run(String host, int requested, boolean gray, int first, int count, boolean dry) {
+  void run(String host, int requested, boolean gray, PrintPages pages, boolean dry) {
     if (a.busy) return;
+    if (sheets != null) a.sheets.set(pages.count);
     String expected = DeviceBinding.id(a);
     a.busy = true;
     progress =
@@ -136,11 +148,13 @@ final class PrintRun {
             msg = plan.message;
             if (send) {
               tmp = File.createTempFile("print", ".pwg", a.getCacheDir());
-              prepare(tmp, plan.quality, gray, first, count);
+              int count = pages.count;
+              prepare(tmp, plan.quality, gray, pages);
+              PrintPages.Payload payload = new PrintPages.Payload(tmp, pages);
               check();
               String size =
-                  String.format(java.util.Locale.ROOT, "%.2f MB", tmp.length() / 1048576.);
-              if (dry) msg += "\n已生成 " + count + " 页单任务 · " + size + "，未发送文档。";
+                  String.format(java.util.Locale.ROOT, "%.2f MB", payload.length / 1048576.);
+              if (dry) msg += "\n已生成 " + count + " 页，A4 单面共 " + count + " 张 · " + size + "，未发送文档。";
               else {
                 CountDownLatch ready = new CountDownLatch(1);
                 a.runOnUiThread(
@@ -155,7 +169,7 @@ final class PrintRun {
                 Direct.check(host, expected, plan.quality, gray);
                 check();
                 started = true;
-                Map<String, String> r = Direct.call(host, 2, tmp, plan.quality, gray);
+                Map<String, String> r = Direct.call(host, 2, payload, plan.quality, gray);
                 msg =
                     "打印机已接收 "
                         + count
@@ -187,10 +201,7 @@ final class PrintRun {
                 a.busy = false;
                 if (a.isFinishing() || a.isDestroyed()) return;
                 progress.dismiss();
-                a.direct.setText(
-                    a.getString(
-                        R.string.direct_label,
-                        Direct.label(a.getPreferences(0).getInt("directQuality", 3))));
+                a.updatePrintOptions();
                 new AlertDialog.Builder(a)
                     .setTitle("局域网直打")
                     .setMessage(result)
@@ -204,11 +215,11 @@ final class PrintRun {
     if (cancel || a.isFinishing() || a.isDestroyed()) throw new IOException("已停止");
   }
 
-  void prepare(File f, int quality, boolean gray, int first, int count) throws IOException {
+  void prepare(File f, int quality, boolean gray, PrintPages pages) throws IOException {
     int dpi = quality == 5 ? 600 : 300;
     try (OutputStream out = new BufferedOutputStream(new FileOutputStream(f), 131072);
         PdfRenderer doc = pdf ? Main.open(source) : null) {
-      Raster r = new Raster(out, dpi, gray, quality, count);
+      Raster r = new Raster(out, dpi, gray, quality, pages.count);
       int scale = quality == 3 ? 2 : 1;
       int w = (r.width + scale - 1) / scale, h = (r.height + scale - 1) / scale;
       int band = Math.min(h, quality == 5 ? 1024 : h);
@@ -217,12 +228,17 @@ final class PrintRun {
       try {
         // Never count reclaimable cache data: the source and the job are both in cache.
         android.os.StatFs storage = new android.os.StatFs(f.getParent());
-        for (int i = 0; i < count; i++) {
+        for (int i = 0; i < pages.distinct; i++) {
           check();
           final int n = i + 1;
-          a.runOnUiThread(() -> progress.setMessage("准备第 " + n + " / " + count + " 页…"));
+          a.runOnUiThread(
+              () ->
+                  progress.setMessage(
+                      pages.count > pages.distinct
+                          ? "正在准备同一页，共 " + pages.count + " 张…"
+                          : "准备第 " + n + " / " + pages.count + " 页…"));
           r.beginPage();
-          try (PdfRenderer.Page p = pdf ? doc.openPage(first + i) : null) {
+          try (PdfRenderer.Page p = pdf ? doc.openPage(pages.sourcePage(i)) : null) {
             Bitmap photo = pdf ? null : Main.image(source, h);
             try {
               RectF src =

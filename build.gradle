@@ -6,7 +6,7 @@ plugins {
 def compiled = tasks.register('compileProtocolTests', JavaCompile) {
     source fileTree('tests') { include '*.java' }
     source fileTree('app/src/main/java') {
-        include '**/Raster.java', '**/Direct.java', '**/ScanPdf.java', '**/Escl.java'
+        include '**/Raster.java', '**/PrintPages.java', '**/Direct.java', '**/ScanPdf.java', '**/Escl.java'
     }
     classpath = files()
     options.encoding = 'UTF-8'
