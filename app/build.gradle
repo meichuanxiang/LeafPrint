@@ -1,0 +1,24 @@
+plugins {
+    id 'com.android.application' version '8.8.2'
+}
+
+android {
+    namespace 'io.github.meichuanxiang.leafprint'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'io.github.meichuanxiang.leafprint'
+        minSdk 28
+        targetSdk 35
+        versionCode 11
+        versionName '3.5.1'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+    buildTypes {
+        debug {
+            applicationIdSuffix '.debug'
+        }
+    }
+}

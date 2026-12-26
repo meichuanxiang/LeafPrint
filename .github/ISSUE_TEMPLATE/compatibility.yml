@@ -1,0 +1,38 @@
+name: 打印或扫描兼容性
+description: 报告一台设备的成功经验或故障
+body:
+  - type: markdown
+    attributes:
+      value: 请勿粘贴 IP、UUID、序列号、密钥、原始文档或未脱敏的设备日志。
+  - type: input
+    id: model
+    attributes:
+      label: 打印机型号
+      placeholder: 品牌和型号
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Android 和小叶打印版本
+    validations:
+      required: true
+  - type: dropdown
+    id: feature
+    attributes:
+      label: 测试项目
+      options:
+        - 系统打印
+        - 搜索或绑定
+        - 局域网直打（只验证）
+        - 局域网直打（实际出纸）
+        - 平板扫描
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: 操作步骤和结果
+      description: 请说明页数、质量、颜色选项和实际表现。如有错误，请提供脱敏的提示文字。
+    validations:
+      required: true

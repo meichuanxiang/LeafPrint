@@ -1,0 +1,26 @@
+plugins {
+    id 'base'
+}
+
+// JVM-only checks use deterministic local fixtures, never a physical printer.
+def compiled = tasks.register('compileProtocolTests', JavaCompile) {
+    source fileTree('tests') { include '*.java' }
+    source fileTree('app/src/main/java') {
+        include '**/Raster.java', '**/Direct.java', '**/ScanPdf.java', '**/Escl.java'
+    }
+    classpath = files()
+    options.encoding = 'UTF-8'
+    sourceCompatibility = '1.8'
+    targetCompatibility = '1.8'
+    options.release.set(8)
+    destinationDirectory.set(layout.buildDirectory.dir('protocol-tests'))
+}
+def protocolTests = tasks.register('protocolTests', JavaExec) {
+    group = 'verification'
+    description = 'Checks IPP, eSCL, JPEG-to-PDF and PWG encoding offline.'
+    dependsOn compiled
+    classpath = files(compiled.flatMap { it.destinationDirectory })
+    mainClass = 'io.github.meichuanxiang.leafprint.ProtocolChecks'
+    jvmArgs '-Djava.awt.headless=true'
+}
+tasks.named('check') { dependsOn protocolTests }
